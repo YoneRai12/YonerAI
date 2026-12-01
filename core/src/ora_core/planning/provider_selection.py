@@ -69,7 +69,7 @@ def select_provider_for_task(
         provider_configured=status.configured,
         provider_reason=status.reason,
         model_tier=tier,
-        model_id=_model_for(provider_id, tier),
+        model_id=_model_for(provider_id, tier, registry),
         approval_required=approval_required,
         local_node_required=local_required,
         external_provider_allowed=external_allowed,
@@ -90,13 +90,19 @@ def _tier_for_classification(classification: TaskClassification) -> ModelTier:
     return "fast"
 
 
-def _model_for(provider_id: str, tier: ModelTier) -> str:
+def _model_for(provider_id: str, tier: ModelTier, registry: ProviderRegistry) -> str:
     if provider_id == "mock":
         return f"mock-{tier}"
     if provider_id == "local":
         return "local-node-required"
-    if tier == "disabled":
-        return "disabled"
+    if tier in {"disabled", "local_required"}:
+        return "disabled" if tier == "disabled" else "local-node-required"
+    adapter = registry.resolve(provider_id)
+    preferred = getattr(adapter, "preferred_model_for_tier", None)
+    if callable(preferred):
+        model_id = preferred(tier)
+        if model_id:
+            return model_id
     registry_tier = {"fast": "instant", "balanced": "balanced", "strong": "pro"}.get(tier, "balanced")
     try:
         from ora_core.models import get_model_registry

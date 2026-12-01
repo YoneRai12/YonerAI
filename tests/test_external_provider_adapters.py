@@ -196,7 +196,7 @@ def test_execution_spine_external_provider_live_uses_adapter(monkeypatch: pytest
         return _FakeHTTPResponse(
             {
                 "type": "message",
-                "model": "claude-opus-4-1",
+                "model": "claude-sonnet-5-5",
                 "stop_reason": "end_turn",
                 "content": [{"type": "text", "text": "execution reply"}],
             }
@@ -213,7 +213,7 @@ def test_execution_spine_external_provider_live_uses_adapter(monkeypatch: pytest
 
     assert result["ok"] is True
     assert result["response"]["provider"] == "anthropic"
-    assert result["response"]["model"] == "claude-opus-4-1"
+    assert result["response"]["model"] == "claude-sonnet-5-5"
     assert result["response"]["output_text"] == "execution reply"
     assert result["live_call_performed"] is True
     assert "redaction-fixture-key" not in json.dumps(result)
@@ -259,3 +259,191 @@ def test_gemini_live_opt_in_smoke() -> None:
 
     assert response.provider == "gemini"
     assert response.output_text
+
+
+@pytest.mark.parametrize("model", [
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+])
+def test_gpt6_responses_text_contract(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    _prepare_core_path()
+    from ora_core.providers import ProviderRequest
+    from ora_core.providers.openai_compatible import OpenAICompatibleProviderAdapter
+
+    seen = []
+
+    def fake_urlopen(request, timeout):
+        seen.append((request.full_url, json.loads(request.data)))
+        return _FakeHTTPResponse({
+            "status": "completed",
+            "output": [
+                {"type": "reasoning", "summary": [{"text": "not an answer"}]},
+                {"type": "message", "role": "assistant", "status": "completed",
+                 "content": [{"type": "output_text", "text": "{}"}]},
+            ],
+        })
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    adapter = OpenAICompatibleProviderAdapter({
+        "YONERAI_OPENAI_COMPATIBLE_BASE_URL": "https://api.openai.com/v1",
+        "YONERAI_OPENAI_COMPATIBLE_MODEL": model,
+        "YONERAI_OPENAI_COMPATIBLE_API_KEY": "redaction-fixture-key",
+        "YONERAI_OPENAI_COMPATIBLE_LIVE": "1",
+    })
+    result = adapter.generate(ProviderRequest(prompt="hello", system="be terse", structured=True), allow_live_call=True)
+    assert result.model == model
+    assert result.output_text == "{}"
+    assert seen == [("https://api.openai.com/v1/responses", {
+        "model": model,
+        "input": [
+            {"role": "developer", "content": "be terse"},
+            {"role": "developer", "content": "Return a valid JSON object."},
+            {"role": "user", "content": "hello"},
+        ],
+        "store": False,
+        "stream": False,
+        "text": {"format": {"type": "json_object"}},
+    })]
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "incomplete", "output": []},
+    {"status": "completed", "output": [{"type": "function_call", "name": "fixture"}]},
+    {"status": "completed", "output": [{"type": "reasoning"}]},
+    {"status": "completed", "output": [{"type": "message", "role": "assistant",
+     "content": [{"type": "refusal", "refusal": "fixture"}]}]},
+])
+def test_gpt6_responses_rejects_non_text_or_incomplete_result(payload) -> None:
+    _prepare_core_path()
+    from ora_core.providers import ProviderError
+    from ora_core.providers.openai_responses import extract_responses_text
+
+    with pytest.raises(ProviderError) as exc_info:
+        extract_responses_text(payload)
+    assert exc_info.value.to_public_dict()["code"] == "provider_bad_response"
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://api.x.ai/v1", "https://openrouter.ai/api/v1",
+    "https://api.openai.com.example.invalid/v1", "http://api.openai.com/v1",
+    "https://api.openai.com@other.example.invalid/v1",
+])
+def test_gpt6_model_does_not_choose_a_different_provider(base_url: str) -> None:
+    _prepare_core_path()
+    from ora_core.providers.openai_responses import responses_url_for_model
+
+    assert responses_url_for_model(base_url, "gpt-6.2-astra") is None
+
+
+def test_gpt6_live_opt_in_remains_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prepare_core_path()
+    from ora_core.providers import ProviderError, ProviderRequest
+    from ora_core.providers.openai_compatible import OpenAICompatibleProviderAdapter
+
+    def unexpected_network(*args, **kwargs):
+        pytest.fail("network must not be attempted")
+
+    monkeypatch.setattr("urllib.request.urlopen", unexpected_network)
+    adapter = OpenAICompatibleProviderAdapter({
+        "YONERAI_OPENAI_COMPATIBLE_BASE_URL": "https://api.openai.com/v1",
+        "YONERAI_OPENAI_COMPATIBLE_API_KEY": "redaction-fixture-key",
+        "YONERAI_OPENAI_COMPATIBLE_MODEL": "gpt-6.2-sol",
+    })
+    for allow_live_call in (False, True):
+        with pytest.raises(ProviderError):
+            adapter.generate(ProviderRequest(prompt="hello"), allow_live_call=allow_live_call)
+
+
+@pytest.mark.parametrize(("provider", "env_key", "model"), [
+    ("openai-compatible", "YONERAI_OPENAI_COMPATIBLE_MODEL", "gpt-6.2-astra"),
+    ("openai-compatible", "YONERAI_OPENAI_COMPATIBLE_MODEL", "grok-4.7"),
+    ("openai-compatible", "YONERAI_OPENAI_COMPATIBLE_MODEL", "vendor/model"),
+    ("anthropic", "YONERAI_ANTHROPIC_MODEL", "claude-fable-5-2"),
+    ("anthropic", "YONERAI_ANTHROPIC_MODEL", "claude-opus-5-5"),
+    ("anthropic", "YONERAI_ANTHROPIC_MODEL", "claude-sonnet-5-5"),
+    ("anthropic", "YONERAI_ANTHROPIC_MODEL", "claude-haiku-5-5"),
+    ("gemini", "YONERAI_GEMINI_MODEL", "gemini-4-carbon"),
+    ("gemini", "YONERAI_GEMINI_MODEL", "gemini-4-argon"),
+    ("gemini", "YONERAI_GEMINI_MODEL", "gemini-4-neon"),
+    ("gemini", "YONERAI_GEMINI_MODEL", "gemini-4-hydrogen"),
+])
+def test_public_planner_respects_configured_model(provider: str, env_key: str, model: str) -> None:
+    _prepare_core_path()
+    from ora_core.planning.provider_selection import select_provider_for_task
+    from ora_core.planning.task_classifier import classify_task
+    from ora_core.providers import build_default_provider_registry
+
+    registry = build_default_provider_registry({
+        env_key: model,
+        "YONERAI_OPENAI_COMPATIBLE_BASE_URL": "https://api.example.invalid/v1",
+    })
+    selected = select_provider_for_task(classify_task("hello"), mode="self-host",
+                                        provider_preference=provider, registry=registry)
+    assert selected.provider_id == provider
+    assert selected.model_id == model
+    assert selected.provider_available is False
+    private = select_provider_for_task(classify_task("read my local file"), mode="self-host",
+                                       provider_preference=provider, registry=registry)
+    assert private.approval_required is True
+    assert private.external_provider_allowed is False
+    assert private.model_id != model
+
+
+@pytest.mark.parametrize(("provider", "expected"), [
+    ("openai-compatible", ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol")),
+    ("anthropic", ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")),
+    ("gemini", ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon")),
+])
+def test_official_public_text_tier_defaults(provider: str, expected: tuple[str, ...]) -> None:
+    _prepare_core_path()
+    from ora_core.planning.provider_selection import select_provider_for_task
+    from ora_core.planning.task_classifier import classify_task
+    from ora_core.providers import build_default_provider_registry
+
+    registry = build_default_provider_registry({
+        "YONERAI_OPENAI_COMPATIBLE_BASE_URL": "https://api.openai.com/v1",
+    })
+    selected = tuple(
+        select_provider_for_task(classify_task(prompt), mode="self-host",
+                                 provider_preference=provider, registry=registry).model_id
+        for prompt in ("hello", "summarize public docs", "write Python code")
+    )
+    assert selected == expected
+    auto = select_provider_for_task(classify_task("hello"), mode="self-host", registry=registry)
+    assert auto.provider_id == "mock"
+
+
+def test_gemini_4_thoughts_are_not_output_text() -> None:
+    _prepare_core_path()
+    from ora_core.providers import ProviderError
+    from ora_core.providers.gemini import _extract_gemini_text
+
+    def response(parts):
+        return {"candidates": [{"content": {"parts": parts}}]}
+
+    thought = {"text": "not an answer", "thought": True}
+    assert _extract_gemini_text(response([thought, {"text": "answer"}])) == "answer"
+    with pytest.raises(ProviderError):
+        _extract_gemini_text(response([thought]))
+
+
+def test_configured_grok_model_reaches_compatible_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prepare_core_path()
+    from ora_core.execution import execute_task
+    from ora_core.providers import build_default_provider_registry
+
+    def fake_urlopen(request, timeout):
+        assert request.full_url == "https://api.x.ai/v1/chat/completions"
+        assert json.loads(request.data)["model"] == "grok-4.7"
+        return _FakeHTTPResponse({"choices": [{"message": {"content": "fixture"}}]})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    registry = build_default_provider_registry({
+        "YONERAI_OPENAI_COMPATIBLE_BASE_URL": "https://api.x.ai/v1",
+        "YONERAI_OPENAI_COMPATIBLE_API_KEY": "redaction-fixture-key",
+        "YONERAI_OPENAI_COMPATIBLE_MODEL": "grok-4.7",
+        "YONERAI_OPENAI_COMPATIBLE_LIVE": "1",
+    })
+    result = execute_task("hello", mode="self-host", provider="openai-compatible", live=True, registry=registry)
+    assert result.ok is True
+    assert result.response["model"] == "grok-4.7"
