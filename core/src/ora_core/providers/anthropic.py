@@ -26,7 +26,8 @@ ANTHROPIC_ENV_KEYS = (
     "YONERAI_ANTHROPIC_VERSION",
 )
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-4-1"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
+LEGACY_CUSTOM_BASE_MODEL = "claude-opus-4-1"
 DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
 
 
@@ -58,6 +59,18 @@ class AnthropicProviderAdapter:
     def __init__(self, env: Mapping[str, str | None] | None = None) -> None:
         self._env = dict(env or {})
         self.config = self._build_config(self._env)
+
+    def preferred_model_for_tier(self, tier: str) -> str | None:
+        explicit = str(self._env.get("YONERAI_ANTHROPIC_MODEL") or "").strip()
+        if explicit:
+            return explicit
+        if self.config.base_url.rstrip("/") == DEFAULT_ANTHROPIC_BASE_URL:
+            return {
+                "fast": "claude-haiku-5-5",
+                "balanced": "claude-sonnet-5-5",
+                "strong": "claude-opus-5-5",
+            }.get(tier, self.config.model)
+        return None
 
     def status(self) -> ProviderStatus:
         configured = self.config.api_key_present or self.config.base_url_configured
@@ -146,7 +159,12 @@ class AnthropicProviderAdapter:
     def _build_config(env: Mapping[str, str | None]) -> AnthropicConfig:
         api_key = str(env.get("YONERAI_ANTHROPIC_API_KEY") or "").strip() or None
         base_url_raw = str(env.get("YONERAI_ANTHROPIC_BASE_URL") or "").strip()
-        model = str(env.get("YONERAI_ANTHROPIC_MODEL") or DEFAULT_ANTHROPIC_MODEL).strip() or DEFAULT_ANTHROPIC_MODEL
+        default_model = (
+            DEFAULT_ANTHROPIC_MODEL
+            if not base_url_raw or base_url_raw.rstrip("/") == DEFAULT_ANTHROPIC_BASE_URL
+            else LEGACY_CUSTOM_BASE_MODEL
+        )
+        model = str(env.get("YONERAI_ANTHROPIC_MODEL") or default_model).strip() or default_model
         version = str(env.get("YONERAI_ANTHROPIC_VERSION") or DEFAULT_ANTHROPIC_VERSION).strip() or DEFAULT_ANTHROPIC_VERSION
         return AnthropicConfig(
             api_key=api_key,

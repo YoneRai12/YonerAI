@@ -16,6 +16,13 @@ from .contracts import (
     redact_env_presence,
 )
 
+from .openai_responses import (
+    build_responses_payload,
+    extract_responses_text,
+    is_official_openai_base,
+    responses_url_for_model,
+)
+
 
 OPENAI_COMPATIBLE_ENV_KEYS = (
     "YONERAI_OPENAI_COMPATIBLE_BASE_URL",
@@ -53,6 +60,18 @@ class OpenAICompatibleProviderAdapter:
     def __init__(self, env: Mapping[str, str | None] | None = None) -> None:
         self._env = dict(env or {})
         self.config = self._build_config(self._env)
+
+    def preferred_model_for_tier(self, tier: str) -> str | None:
+        explicit = str(self._env.get("YONERAI_OPENAI_COMPATIBLE_MODEL") or "").strip()
+        if explicit:
+            return explicit
+        if is_official_openai_base(self.config.base_url):
+            return {
+                "fast": "gpt-6-luna",
+                "balanced": "gpt-6.1-terra",
+                "strong": "gpt-6.2-sol",
+            }.get(tier, self.config.model)
+        return None
 
     def status(self) -> ProviderStatus:
         configured = self.config.base_url_configured or self.config.api_key_present
@@ -103,12 +122,18 @@ class OpenAICompatibleProviderAdapter:
                 "OpenAI-compatible provider requires configured base URL and API key.",
                 safe_context={"provider_configured": self.status().configured},
             )
-        payload = self.build_chat_payload(request)
-        response = self._post_chat_payload(payload)
+        model = request.model or self.config.model
+        responses_url = responses_url_for_model(self.config.base_url, model)
+        if responses_url:
+            response = self._post_payload(responses_url, build_responses_payload(request, model))
+            output_text = extract_responses_text(response)
+        else:
+            response = self._post_chat_payload(self.build_chat_payload(request))
+            output_text = _extract_chat_text(response)
         return ProviderResponse(
             provider=self.provider_id,
-            model=str(payload.get("model") or self.config.model),
-            output_text=_extract_chat_text(response),
+            model=model,
+            output_text=output_text,
             deterministic=False,
             finish_reason="stop",
         )
@@ -116,8 +141,13 @@ class OpenAICompatibleProviderAdapter:
     def _post_chat_payload(self, payload: dict[str, object]) -> dict[str, object]:
         if not self.config.base_url or not self.config.api_key:
             raise ProviderError(self.provider_id, "provider_unavailable", "OpenAI-compatible provider is not configured.")
+        return self._post_payload(_chat_completions_url(self.config.base_url), payload)
+
+    def _post_payload(self, url: str, payload: dict[str, object]) -> dict[str, object]:
+        if not self.config.api_key:
+            raise ProviderError(self.provider_id, "provider_unavailable", "OpenAI-compatible provider is not configured.")
         request = urllib.request.Request(
-            _chat_completions_url(self.config.base_url),
+            url,
             data=json.dumps(payload).encode("utf-8"),
             method="POST",
             headers={
@@ -145,7 +175,8 @@ class OpenAICompatibleProviderAdapter:
     def _build_config(env: Mapping[str, str | None]) -> OpenAICompatibleConfig:
         base_url = str(env.get("YONERAI_OPENAI_COMPATIBLE_BASE_URL") or "").strip() or None
         api_key = str(env.get("YONERAI_OPENAI_COMPATIBLE_API_KEY") or "").strip() or None
-        model = str(env.get("YONERAI_OPENAI_COMPATIBLE_MODEL") or "gpt-5.4").strip() or "gpt-5.4"
+        default_model = "gpt-6-luna" if is_official_openai_base(base_url) else "gpt-5.4"
+        model = str(env.get("YONERAI_OPENAI_COMPATIBLE_MODEL") or default_model).strip() or default_model
         live_enabled = str(env.get("YONERAI_OPENAI_COMPATIBLE_LIVE") or "").strip().lower() in {"1", "true", "yes", "on"}
         return OpenAICompatibleConfig(
             base_url=base_url,

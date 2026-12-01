@@ -13,6 +13,8 @@ from typing import Dict, List, Optional
 
 import yaml
 
+from src.model_defaults import DEFAULT_OPENAI_MODEL
+
 # --- Cost Management Constants ---
 COST_TZ = "UTC"
 # --- Storage & state directory ---
@@ -364,7 +366,7 @@ class Config:
 
     openai_api_key: Optional[str] = None
     openai_base_url: str = "https://api.openai.com/v1"
-    openai_default_model: str = "gpt-5-mini"
+    openai_default_model: str = DEFAULT_OPENAI_MODEL
     gemini_api_key: Optional[str] = None
 
     # Architecture Mode
@@ -684,7 +686,7 @@ class Config:
             model_modes=model_modes,
             router_thresholds=router_thresholds,
             openai_api_key=openai_key,
-            openai_default_model=os.getenv("OPENAI_DEFAULT_MODEL", "gpt-5-mini"),
+            openai_default_model=os.getenv("OPENAI_DEFAULT_MODEL", DEFAULT_OPENAI_MODEL),
             gemini_api_key=os.getenv("GOOGLE_API_KEY"),
             log_channel_id=log_channel_id,
             startup_notify_channel_id=startup_notify_channel_id,

@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 
+from src.model_defaults import DEFAULT_OPENAI_MODEL
+
 logger = logging.getLogger(__name__)
 
 
@@ -197,7 +199,7 @@ class LLMClient:
                     fallback_model = (
                         (os.getenv("ORA_LLM_FALLBACK_MODEL") or "").strip()
                         or (os.getenv("OPENAI_DEFAULT_MODEL") or "").strip()
-                        or "gpt-5-mini"
+                        or DEFAULT_OPENAI_MODEL
                     )
                     logger.warning(
                         "⚠️ Local/non-cloud model '%s' requested; ORA_LLM_FALLBACK_TO_OPENAI=1 so routing to OpenAI as '%s'.",
