@@ -119,3 +119,11 @@ async def test_robust_json_request_success():
     )
 
     assert result == {"ok": True}
+
+
+def test_legacy_openai_default_replaces_retiring_model():
+    from src.config import Config
+    from src.model_defaults import DEFAULT_OPENAI_MODEL
+
+    assert DEFAULT_OPENAI_MODEL == "gpt-5.4-mini"
+    assert Config.__dataclass_fields__["openai_default_model"].default == DEFAULT_OPENAI_MODEL

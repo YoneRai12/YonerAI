@@ -25,7 +25,8 @@ GEMINI_ENV_KEYS = (
     "YONERAI_GEMINI_TIMEOUT_SECONDS",
 )
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_GEMINI_MODEL = "gemini-3.1-flash"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+LEGACY_CUSTOM_BASE_MODEL = "gemini-3.1-flash"
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,18 @@ class GeminiProviderAdapter:
     def __init__(self, env: Mapping[str, str | None] | None = None) -> None:
         self._env = dict(env or {})
         self.config = self._build_config(self._env)
+
+    def preferred_model_for_tier(self, tier: str) -> str | None:
+        explicit = str(self._env.get("YONERAI_GEMINI_MODEL") or "").strip()
+        if explicit:
+            return explicit
+        if self.config.base_url.rstrip("/") == DEFAULT_GEMINI_BASE_URL:
+            return {
+                "fast": "gemini-4-hydrogen",
+                "balanced": "gemini-4-neon",
+                "strong": "gemini-4-argon",
+            }.get(tier, self.config.model)
+        return None
 
     def status(self) -> ProviderStatus:
         configured = self.config.api_key_present or self.config.base_url_configured
@@ -143,7 +156,12 @@ class GeminiProviderAdapter:
     def _build_config(env: Mapping[str, str | None]) -> GeminiConfig:
         api_key = str(env.get("YONERAI_GEMINI_API_KEY") or "").strip() or None
         base_url_raw = str(env.get("YONERAI_GEMINI_BASE_URL") or "").strip()
-        model = str(env.get("YONERAI_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        default_model = (
+            DEFAULT_GEMINI_MODEL
+            if not base_url_raw or base_url_raw.rstrip("/") == DEFAULT_GEMINI_BASE_URL
+            else LEGACY_CUSTOM_BASE_MODEL
+        )
+        model = str(env.get("YONERAI_GEMINI_MODEL") or default_model).strip() or default_model
         return GeminiConfig(
             api_key=api_key,
             api_key_present=bool(api_key),
@@ -196,7 +214,7 @@ def _extract_gemini_text(payload: dict[str, object]) -> str:
         raise ProviderError("gemini", "provider_bad_response", "Gemini content did not include parts.")
     texts: list[str] = []
     for part in parts:
-        if isinstance(part, dict) and isinstance(part.get("text"), str):
+        if isinstance(part, dict) and part.get("thought") is not True and isinstance(part.get("text"), str):
             text = part["text"].strip()
             if text:
                 texts.append(text)
